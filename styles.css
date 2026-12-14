@@ -1,0 +1,251 @@
+/* Theme colors for native Streamlit widgets live in .streamlit/config.toml. */
+:root {
+  --pa-ink: #182d26;
+  --pa-muted: #4b6157;
+  --pa-border: #d7e3db;
+  --pa-surface: #ffffff;
+  --pa-green: #136646;
+  --pa-green-bg: #e2f3e7;
+  --pa-amber: #74500a;
+  --pa-amber-bg: #fff1d4;
+  --pa-red: #952f23;
+  --pa-red-bg: #fae8e4;
+}
+
+.stMainBlockContainer {
+  max-width: 1380px;
+  padding-top: 3.75rem;
+  padding-bottom: 3rem;
+}
+
+.stMainBlockContainer h2 {
+  font-size: clamp(1.85rem, 3.1vw, 2.65rem);
+  letter-spacing: -.045em;
+}
+
+.stMainBlockContainer h3 {
+  font-size: 1.2rem;
+  letter-spacing: -.022em;
+}
+
+.pa-page-description {
+  margin: -.55rem 0 .35rem;
+  color: var(--pa-muted);
+  line-height: 1.5;
+}
+
+.pa-brand {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  padding-bottom: 1.1rem;
+  border-bottom: 1px solid #3a5b4e;
+}
+
+.pa-brand-mark {
+  display: grid;
+  place-items: center;
+  width: 2.35rem;
+  height: 2.35rem;
+  flex-shrink: 0;
+  background: #b7e7c7;
+  color: #12352b;
+  border-radius: .65rem;
+  font-weight: 800;
+  font-size: .9rem;
+}
+
+.pa-brand-name {
+  font-size: 1.42rem;
+  line-height: 1.1;
+  font-weight: 760;
+  letter-spacing: -.045em;
+}
+
+.pa-brand small,
+.pa-sidebar-meta {
+  color: #c9e1d2;
+  font-size: .81rem;
+}
+
+.pa-sidebar-meta {
+  border-top: 1px solid #3a5b4e;
+  padding-top: 1rem;
+  line-height: 1.55;
+}
+
+.stSidebar [data-testid="stRadio"] label {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 2.65rem;
+  margin: .12rem 0;
+  padding: .45rem .65rem;
+  border: 1px solid transparent;
+  border-radius: .55rem;
+  cursor: pointer;
+}
+
+.stSidebar [data-testid="stRadio"] label:hover,
+.stSidebar [data-testid="stRadio"] label:has(input:checked) {
+  background: #20483b;
+  border-color: #416357;
+}
+
+.stSidebar [data-testid="stRadio"] label:has(input:checked) p {
+  font-weight: 720;
+}
+
+.stSidebar [data-testid="stRadio"] label:has(input:focus-visible) {
+  outline: 2px solid #b7e7c7;
+  outline-offset: 2px;
+}
+
+/* Cards use keys from st.container in app.py. */
+.st-key-campaign_setup,
+.st-key-offer_comparison,
+.st-key-offer_details {
+  background: var(--pa-surface);
+  border: 1px solid var(--pa-border);
+  border-radius: .85rem;
+  padding: 1.05rem 1.15rem;
+}
+
+.pa-recommendation {
+  background: #143c30;
+  color: #f5fcf7;
+  border-radius: .9rem;
+  padding: 1.2rem 1.35rem;
+}
+
+.pa-recommendation--hold {
+  background: #493b28;
+}
+
+.pa-recommendation-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: .7rem;
+  flex-wrap: wrap;
+}
+
+.pa-recommendation h3 {
+  margin: 0;
+  padding: 0;
+  color: inherit;
+  font-size: clamp(1.3rem, 2.3vw, 1.8rem);
+  letter-spacing: -.035em;
+}
+
+.pa-recommendation p {
+  margin: .2rem 0 0;
+  color: #d7e9de;
+  font-size: .94rem;
+}
+
+.pa-recommendation--hold p { color: #f1e6d1; }
+
+.pa-stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .7rem;
+  margin: .85rem 0 0;
+}
+
+.pa-stat {
+  background: #ffffff12;
+  border-radius: .55rem;
+  padding: .55rem .7rem;
+}
+
+.pa-stat dt {
+  font-size: .8rem;
+  margin: 0;
+}
+
+.pa-stat dd {
+  font-size: 1.25rem;
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  margin: .1rem 0 0;
+}
+
+.pa-badge {
+  display: inline-block;
+  font-size: .79rem;
+  font-weight: 690;
+  border-radius: 2rem;
+  white-space: nowrap;
+  padding: .25rem .6rem;
+}
+
+.pa-badge--green { color: var(--pa-green); background: var(--pa-green-bg); }
+.pa-badge--amber { color: var(--pa-amber); background: var(--pa-amber-bg); }
+.pa-badge--red { color: var(--pa-red); background: var(--pa-red-bg); }
+.pa-badge--neutral { color: #35554a; background: #e8efeb; }
+
+.pa-table-scroll {
+  overflow-x: auto;
+  border: 1px solid var(--pa-border);
+  border-radius: .65rem;
+}
+
+.pa-table-scroll:focus-visible {
+  outline: 2px solid var(--pa-green);
+  outline-offset: 3px;
+}
+
+.pa-offers {
+  width: 100%;
+  min-width: 30rem;
+  border-collapse: collapse;
+  font-size: .88rem;
+  color: var(--pa-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.pa-offers th,
+.pa-offers td {
+  padding: .7rem .65rem;
+  text-align: left;
+  vertical-align: top;
+  border-bottom: 1px solid var(--pa-border);
+}
+
+.pa-offers thead th { background: #edf4ee; }
+.pa-offers tbody tr:last-child > * { border-bottom: 0; }
+.pa-offers tbody tr:hover { background: #f5f9f6; }
+.pa-offers .pa-best-offer { background: #eaf6ed; }
+.pa-offers .pa-numeric { text-align: right; white-space: nowrap; }
+.pa-offers small { display: block; margin-top: .23rem; color: var(--pa-muted); }
+
+.pa-detail-note {
+  margin: 0;
+  padding: .65rem .75rem;
+  background: #eef5ef;
+  border-radius: .55rem;
+  color: var(--pa-muted);
+  font-size: .88rem;
+}
+
+[data-testid="stMetric"] {
+  background: var(--pa-surface);
+  border: 1px solid var(--pa-border);
+  border-radius: .72rem;
+  padding: .85rem;
+}
+
+.st-key-offer_details [data-testid="stMetric"] { padding: .55rem; }
+
+.st-key-offer_details [data-testid="stMetricValue"] {
+  font-size: clamp(1.05rem, 1.8vw, 1.5rem);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 760px) {
+  .stMainBlockContainer { padding: 3.3rem 1rem 2rem; }
+  .pa-recommendation { padding: 1rem; }
+  .pa-stats { gap: .4rem; }
+  .pa-stat { padding: .5rem; }
+  .pa-stat dd { font-size: 1.03rem; }
+}

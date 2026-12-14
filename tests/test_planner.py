@@ -243,7 +243,9 @@ def test_streamlit_submission_and_learning(isolated, monkeypatch):
     marketing_note.set_value("Positive clearance and available stock").run()
     next(widget for widget in app.button if widget.label == "Submit as Marketing").click().run()
     assert not app.exception
-    app.sidebar.radio[0].set_value("Readiness & approval").run()
+    next(widget for widget in app.button if widget.label == "Open readiness and approval").click().run()
+    assert app.sidebar.radio[0].value == "Readiness & approval"
+    assert not app.exception
     for team in TEAMS[1:]:
         next(widget for widget in app.selectbox if widget.label == "Act as team").select(team).run()
         next(widget for widget in app.text_area if widget.label == "Comment").set_value("Team checks met")
