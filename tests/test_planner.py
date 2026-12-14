@@ -304,3 +304,25 @@ def test_streamlit_operations_verifies_draft_stock(isolated, monkeypatch):
     updated = isolated.campaigns()[0]
     assert updated["id"] == draft["id"] and updated["revision"] == 2
     assert updated["estimate"]["stock"] == 2300 and updated["status"] == "Draft"
+
+
+def test_demo_button_loads_available_offer_after_clearance_approval(isolated, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    import config
+
+    campaign = isolated.submit(1, 1, "Value seekers", "off10", comment="Clearance")
+    for team in TEAMS[1:]:
+        isolated.review(campaign["id"], team, "Approved", "Checks passed")
+    monkeypatch.setattr(config, "DATA", isolated.path)
+    app = AppTest.from_file("app.py", default_timeout=45).run()
+    assert not app.exception
+    assert any("already reserves this audience" in message.value for message in app.info)
+    assert next(button for button in app.button if button.label == "Submit as Marketing").proto.disabled
+    next(button for button in app.button if button.label == "Load an eligible demo offer").click().run()
+    assert not app.exception
+    assert next(field for field in app.selectbox if field.label == "Region").value == "Telangana"
+    assert next(field for field in app.selectbox if field.label == "Store").value == 2
+    assert next(field for field in app.selectbox if field.label == "Product").value == 32
+    assert next(field for field in app.selectbox if field.label == "Inspect an offer").value == "off10"
+    assert not next(button for button in app.button if button.label == "Submit as Marketing").proto.disabled
+    assert any("Ready to submit with a Marketing comment" in message.value for message in app.info)

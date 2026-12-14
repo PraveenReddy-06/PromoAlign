@@ -1,6 +1,8 @@
 """Run the local planner with: python -m streamlit run app.py."""
 import json
+import logging
 import os
+import subprocess
 from html import escape
 from pathlib import Path
 
@@ -8,6 +10,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+from bootstrap import prepare_demo
 from config import DATA, DEFAULT_BUDGET, OFFERS, SEGMENT_NAMES, TEAMS, WEEKS, week_date
 from engine import Planner, next_reviewer
 from explain import explain, optional_summary
@@ -28,8 +31,10 @@ def page_heading(title, description):
     st.html(f'<p class="pa-page-description">{escape(description)}</p>')
 
 
-def navigate(page):
+def navigate(page, campaign_id=None):
     st.session_state["workspace_page"] = page
+    if campaign_id:
+        st.session_state["focus_campaign"] = campaign_id
 
 
 def navigation():
@@ -50,8 +55,9 @@ def navigation():
     return page
 
 
-@st.cache_resource(show_spinner="Loading forecasts and scoring options")
+@st.cache_resource(show_spinner="Preparing forecasts. The first launch can take a few minutes.")
 def get_planner(path):
+    prepare_demo(path)
     return Planner(path)
 
 
@@ -164,28 +170,65 @@ def offer_comparison(rows, recommendation):
         st.plotly_chart(chart, width="stretch", key="offer-volume")
 
 
+def load_demo_offer(planner, campaigns):
+    segment, goal = "Value seekers", "Clear stock"
+    for store_id, product_id in ((1, 1), (2, 32)):
+        offers = planner.rank(store_id, product_id, segment, DEFAULT_BUDGET, goal, campaigns=campaigns)
+        offer = next((row for row in offers if row["eligible_to_approve"]), None)
+        if offer:
+            st.session_state.update({
+                "plan_region": planner.stores.loc[store_id, "region"],
+                "plan_store": store_id,
+                "plan_category": planner.products.loc[product_id, "category"],
+                "plan_goal": goal,
+                "plan_product": product_id,
+                "plan_segment": segment,
+                "plan_budget": DEFAULT_BUDGET,
+                f"inspect-{store_id}-{product_id}-{segment}-{goal}": offer["offer"],
+            })
+            return
+    st.session_state["notice"] = (
+        "error", "Both demo offers are currently blocked. Open Campaign status to review existing campaigns."
+    )
+
+
 def plan(planner, campaigns):
     page_heading("Promotion planner", "Find an offer that matches local demand, available stock, and your campaign goal.")
     with st.container(key="campaign_setup"):
         st.subheader("Campaign setup")
+        st.button("Load an eligible demo offer", on_click=load_demo_offer, args=(planner, campaigns))
         region_field, store_field, category_field, goal_field = st.columns(4)
         regions = planner.stores.region.unique().tolist()
-        region = region_field.selectbox("Region", regions)
+        region = region_field.selectbox("Region", regions, key="plan_region")
         site = planner.stores[planner.stores.region.eq(region)]
-        store = store_field.selectbox("Store", site.index, index=min(1, len(site) - 1), format_func=site.store.get)
-        category = category_field.selectbox("Category", planner.products.category.unique().tolist())
-        goal = goal_field.selectbox("Goal", GOALS)
+        if st.session_state.get("plan_store") not in site.index:
+            st.session_state["plan_store"] = site.index[min(1, len(site) - 1)]
+        store = store_field.selectbox("Store", site.index, format_func=site.store.get, key="plan_store")
+        category = category_field.selectbox("Category", planner.products.category.unique().tolist(), key="plan_category")
+        goal = goal_field.selectbox("Goal", GOALS, key="plan_goal")
         product_field, segment_field, budget_field = st.columns(3)
         catalog = planner.products[planner.products.category.eq(category)]
-        product_id = product_field.selectbox("Product", catalog.index, index=min(1, len(catalog) - 1),
-                                             format_func=catalog["product"].get)
-        segment = segment_field.selectbox("Customer segment", SEGMENT_NAMES)
-        budget = budget_field.number_input("Contact and reward budget (₹)", min_value=0.0, value=DEFAULT_BUDGET, step=100.0)
+        if st.session_state.get("plan_product") not in catalog.index:
+            st.session_state["plan_product"] = catalog.index[min(1, len(catalog) - 1)]
+        product_id = product_field.selectbox("Product", catalog.index, format_func=catalog["product"].get,
+                                             key="plan_product")
+        segment = segment_field.selectbox("Customer segment", SEGMENT_NAMES, key="plan_segment")
+        if "plan_budget" not in st.session_state:
+            st.session_state["plan_budget"] = DEFAULT_BUDGET
+        budget = budget_field.number_input("Contact and reward budget (₹)", min_value=0.0,
+                                           step=100.0, key="plan_budget")
 
     rows = planner.rank(store, product_id, segment, budget, goal, campaigns=campaigns)
     recommended = next((row for row in rows if row["eligible_to_approve"]), None)
     product, store_name = catalog.loc[product_id, "product"], site.loc[store, "store"]
     offer_summary(recommended, product, store_name, segment)
+    if recommended is None:
+        existing = next((row for row in planner.active(campaigns)
+                         if (row["estimate"]["store_id"], row["estimate"]["product_id"], row["estimate"]["segment"])
+                         == (store, product_id, segment)), None)
+        if existing:
+            st.info("An existing campaign already reserves this audience and stock for the current planning window.")
+            st.button("Open existing campaign", on_click=navigate, args=(STATUS_PAGE, existing["id"]))
     if rows[0]["regional_spike"]:
         history = next((row for row in planner.rank(store, product_id, segment, budget, goal, "history_only", campaigns)
                         if row["eligible_to_approve"]), None)
@@ -235,8 +278,16 @@ def display_offer(planner, rows, estimate, product, store, budget):
 
     selected = estimate["offer"]
     if selected == "none":
-        st.caption("Choose a promotional offer to save or submit a campaign.")
+        st.info("Full price is the comparison baseline. Choose a promotional offer to submit a campaign.")
+        st.button("Submit as Marketing", disabled=True, width="stretch")
         return
+    readiness_badges = " ".join(badge(f"{team} · {color}", READINESS_COLOR[color])
+                                for team, color in estimate["readiness"].items())
+    st.html(f'<div aria-label="Team readiness">{readiness_badges}</div>')
+    if not estimate["eligible_to_approve"]:
+        st.caption("Submission is blocked by the readiness checks above. You can save a draft.")
+    elif estimate["readiness"][TEAMS[0]] == "Amber":
+        st.info("Ready to submit with a Marketing comment. Amber requires a reason to proceed.")
     comment = st.text_input("Marketing submission comment", help="Required when Marketing readiness is amber.")
     draft_column, submit_column = st.columns(2)
     arguments = (estimate["store_id"], estimate["product_id"], estimate["segment"], selected, budget)
@@ -522,12 +573,14 @@ def quality():
 
 
 st.html(f"<style>{Path(__file__).with_name('styles.css').read_text(encoding='utf-8')}</style>")
-if not (DATA / "models.joblib").exists():
-    st.error("Prepare the local dataset and models before opening the planner.")
-    st.code("python data.py\npython preprocess.py\npython models.py")
+try:
+    planner = get_planner(DATA)
+except (OSError, subprocess.CalledProcessError, RuntimeError):
+    logging.exception("PromoAlign could not prepare its demo on startup")
+    st.error("PromoAlign could not prepare its demo. Check the server logs and retry.")
+    if st.button("Retry startup"):
+        st.rerun()
     st.stop()
-
-planner = get_planner(DATA)
 campaigns = planner.campaigns()
 page = navigation()
 if notice := st.session_state.pop("notice", None):

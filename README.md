@@ -23,6 +23,10 @@ python -m streamlit run app.py
 
 Open [localhost:8501](http://localhost:8501). The default run produces 20,000 customers, 40 products, 6 stores, 104 observation weeks, and 5,815,680 assignment rows. The processed panel has 199,680 offer cohorts, including full-price controls. Generated data, artifacts and campaign decisions are in the ignored `workspace/` directory. Training prints the held-out metrics. Run `python demo.py` for the four scenarios and the approval-to-learning flow in an isolated temporary directory.
 
+## Deploy on Streamlit Community Cloud
+
+Use repository `PraveenReddy-06/TcsHack`, branch `main`, and entry point `app.py`. The dependencies support Python 3.12, 3.13 and 3.14. On a clean deployment, the app generates its synthetic data, preprocesses it and trains the model on first launch. Keep the app open until the planner appears. The generated data and trained models are reused on later visits to the same running deployment. Cloud-hosted demo data and campaign decisions are stored on the running instance, so a rebuild can start a fresh workspace.
+
 ## Demo
 
 | Scenario | Planner selection | Expected behavior |
