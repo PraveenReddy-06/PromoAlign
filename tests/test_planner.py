@@ -161,7 +161,12 @@ def test_workflow_modify_reject_approve_reserve_and_simulate(isolated):
     assert campaign["reviews"]["Marketing"]["decision"] == "Approved"
     with pytest.raises(ValueError, match="unavailable"):
         isolated.review(identifier, TEAMS[0], "Approved")
+    for decision in ("Approved", "Changes requested", "Rejected"):
+        with pytest.raises(ValueError, match="waiting for Merchandising"):
+            isolated.review(identifier, TEAMS[2], decision, "Stock checked early")
     isolated.review(identifier, TEAMS[1], "Approved", "Margin verified")
+    with pytest.raises(ValueError, match="waiting for Store operations"):
+        isolated.review(identifier, TEAMS[1], "Rejected", "Already reviewed")
     requested = isolated.review(identifier, TEAMS[2], "Changes requested", "Increase budget headroom")
     assert requested["status"] == "Changes requested"
     with pytest.raises(ValueError, match="unavailable"):
@@ -198,6 +203,7 @@ def test_workflow_modify_reject_approve_reserve_and_simulate(isolated):
     ]
     assert retrain_candidate(isolated.path, [simulated])["new_cohorts"] > 0
     second = isolated.submit(2, 32, "Value seekers", "off10", comment="Stock coverage checked")
+    isolated.review(second["id"], TEAMS[1], "Approved", "Margin verified")
     rejected = isolated.review(second["id"], TEAMS[2], "Rejected", "Campaign timing")
     assert rejected["status"] == "Rejected"
     with pytest.raises(ValueError, match="approve"):
@@ -227,7 +233,7 @@ def test_streamlit_pages(artifacts, monkeypatch):
     app = AppTest.from_file("app.py", default_timeout=45).run()
     assert not app.exception
     assert app.header[0].value == "Promotion planner"
-    for label in ["Overview", "Readiness & approval", "Campaign calendar", "Learning", "Model quality"]:
+    for label in ["Overview", "Campaign status", "Merchandising", "Store operations", "Campaign calendar", "Learning", "Model quality"]:
         app.sidebar.radio[0].set_value(label).run()
         assert not app.exception, label
 
@@ -243,18 +249,58 @@ def test_streamlit_submission_and_learning(isolated, monkeypatch):
     marketing_note.set_value("Positive clearance and available stock").run()
     next(widget for widget in app.button if widget.label == "Submit as Marketing").click().run()
     assert not app.exception
-    next(widget for widget in app.button if widget.label == "Open readiness and approval").click().run()
-    assert app.sidebar.radio[0].value == "Readiness & approval"
+    assert app.sidebar.radio[0].value == "Campaign status"
+    assert app.header[0].value == "Campaign status"
+    app.sidebar.radio[0].set_value("Store operations").run()
     assert not app.exception
+    assert not app.selectbox
+    assert not any(widget.label == "Approve" for widget in app.button)
+
+    app.sidebar.radio[0].set_value("Merchandising").run()
+    next(widget for widget in app.text_area if widget.label == "Review comment").set_value("Please revise the plan.")
+    next(widget for widget in app.button if widget.label == "Request changes").click().run()
+    assert isolated.campaigns()[0]["status"] == "Changes requested"
+    app.sidebar.radio[0].set_value("Campaign status").run()
+    assert any("Please revise the plan." in warning.value for warning in app.warning)
+    next(widget for widget in app.text_area if widget.label == "Reason for the change").set_value("Reviewed budget")
+    next(widget for widget in app.button if widget.label == "Save revised draft").click().run()
+    assert isolated.campaigns()[0]["revision"] == 2
+    next(widget for widget in app.text_area if widget.label == "Marketing comment").set_value("Resubmitting for review")
+    next(widget for widget in app.button if widget.label == "Submit draft").click().run()
+
     for team in TEAMS[1:]:
-        next(widget for widget in app.selectbox if widget.label == "Act as team").select(team).run()
-        next(widget for widget in app.text_area if widget.label == "Comment").set_value("Team checks met")
-        next(widget for widget in app.button if widget.label == "Record decision").click().run()
+        app.sidebar.radio[0].set_value(team).run()
+        assert not app.exception
+        assert not app.selectbox
+        next(widget for widget in app.text_area if widget.label == "Review comment").set_value("Team checks met")
+        next(widget for widget in app.button if widget.label == "Approve").click().run()
         assert not app.exception
         assert not app.error
+        assert not any(widget.label == "Approve" for widget in app.button)
     assert isolated.campaigns()[0]["status"] == "Approved"
     app.sidebar.radio[0].set_value("Learning").run()
     next(widget for widget in app.button if widget.label == "Simulate campaign").click().run()
     assert not app.exception
     assert isolated.campaigns()[0]["status"] == "Simulated"
     assert any(item.label == "Full-price control" for item in app.metric)
+
+def test_streamlit_operations_verifies_draft_stock(isolated, monkeypatch):
+    from streamlit.testing.v1 import AppTest
+    import config
+
+    draft = isolated.create(3, 4, "Value seekers", "off10")
+    monkeypatch.setattr(config, "DATA", isolated.path)
+    app = AppTest.from_file("app.py", default_timeout=45).run()
+    app.sidebar.radio[0].set_value("Store operations").run()
+    assert not app.exception
+    assert not app.selectbox
+    assert not any(widget.label == "Approve" for widget in app.button)
+    next(widget for widget in app.number_input if widget.label == "Verified on-hand units").set_value(2300)
+    next(widget for widget in app.text_area if widget.label == "Stock verification comment").set_value("Count verified")
+    next(widget for widget in app.button if widget.label == "Confirm stock").click().run()
+    assert not app.exception
+    assert not app.error
+    assert not any(widget.label == "Confirm stock" for widget in app.button)
+    updated = isolated.campaigns()[0]
+    assert updated["id"] == draft["id"] and updated["revision"] == 2
+    assert updated["estimate"]["stock"] == 2300 and updated["status"] == "Draft"

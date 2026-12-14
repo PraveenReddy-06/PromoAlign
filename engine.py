@@ -86,6 +86,15 @@ def approval_ready(campaign):
     return all(campaign["reviews"].get(team, {}).get("decision") == "Approved" for team in TEAMS)
 
 
+def next_reviewer(campaign):
+    """Derive the current review stage from persisted approvals, including older campaigns."""
+    if (campaign["status"] != "Pending"
+            or campaign["reviews"].get(TEAMS[0], {}).get("decision") != "Approved"):
+        return None
+    return next((team for team in TEAMS[1:]
+                 if campaign["reviews"].get(team, {}).get("decision") != "Approved"), None)
+
+
 def readiness(uplift, margin, ratio, budget_ok=True, has_audience=True):
     return {
         "Marketing": "Red" if uplift is None or uplift <= 0 or not budget_ok or not has_audience else
@@ -323,9 +332,11 @@ class Planner:
                 return campaign
             elif campaign["status"] != "Pending":
                 raise ValueError("Marketing must submit this revision first.")
+            elif (reviewer := next_reviewer(campaign)) != team:
+                if reviewer:
+                    raise ValueError(f"This campaign is waiting for {reviewer}.")
+                raise ValueError("This campaign has no open review.")
             elif decision == "Approved":
-                if team in campaign["reviews"]:
-                    raise ValueError("This team has already approved the current revision.")
                 changed, audience = self._refresh(campaign, state)
                 require_ready(changed, team, comment)
                 if changed != campaign["estimate"] or audience != campaign["audience"]:

@@ -9,12 +9,15 @@ import plotly.express as px
 import streamlit as st
 
 from config import DATA, DEFAULT_BUDGET, OFFERS, SEGMENT_NAMES, TEAMS, WEEKS, week_date
-from engine import Planner
+from engine import Planner, next_reviewer
 from explain import explain, optional_summary
 from models import retrain_candidate, substitutes
 
 GOALS = ["Grow profit", "Clear stock", "Build loyalty"]
-PAGES = ["Overview", "Planner", "Readiness & approval", "Campaign calendar", "Learning", "Model quality"]
+MARKETING_PAGE = "Marketing planner"
+STATUS_PAGE = "Campaign status"
+PAGES = ["Overview", MARKETING_PAGE, STATUS_PAGE, *TEAMS[1:], "Campaign calendar", "Learning", "Model quality"]
+READINESS_COLOR = {"Green": "green", "Amber": "amber", "Red": "red"}
 
 st.set_page_config(page_title="PromoAlign | Promotion Planner", page_icon="🟩", layout="wide",
                    initial_sidebar_state="expanded")
@@ -38,7 +41,11 @@ def navigation():
         </div>
         """)
         st.caption("Workspace")
-        page = st.radio("Workspace", PAGES, index=1, key="workspace_page", label_visibility="collapsed")
+        if destination := st.session_state.pop("next_workspace", None):
+            navigate(destination)
+        if st.session_state.get("workspace_page") not in PAGES:
+            navigate(MARKETING_PAGE)
+        page = st.radio("Workspace", PAGES, key="workspace_page", label_visibility="collapsed")
         st.html(f'<div class="pa-sidebar-meta">Synthetic data<br>Campaign starts {week_date(WEEKS):%d %b %Y}</div>')
     return page
 
@@ -63,10 +70,10 @@ def names(planner, campaign):
 def campaign_table(planner, campaigns):
     if not campaigns:
         st.info("No campaigns yet. Open the planner to save a draft or submit an offer.")
-        st.button("Open planner", on_click=navigate, args=("Planner",))
+        st.button("Open planner", on_click=navigate, args=(MARKETING_PAGE,))
         return
     st.dataframe(pd.DataFrame([
-        {"Campaign": names(planner, row), "Status": row["status"], "Start": row["start"],
+        {"Campaign": names(planner, row), "Status": workflow_status(row), "Start": row["start"],
          "End (exclusive)": row["end"], "Review decisions": len(row["reviews"])}
         for row in campaigns
     ]), hide_index=True, width="stretch")
@@ -234,96 +241,217 @@ def display_offer(planner, rows, estimate, product, store, budget):
     draft_column, submit_column = st.columns(2)
     arguments = (estimate["store_id"], estimate["product_id"], estimate["segment"], selected, budget)
     if draft_column.button("Save draft", width="stretch"):
-        apply_action(lambda: planner.create(*arguments), "Draft saved.", next_page="Readiness & approval")
+        message = ("Draft sent to Store operations for a stock count."
+                   if estimate["stock"] is None else "Draft saved.")
+        apply_action(lambda: planner.create(*arguments), message, next_page=STATUS_PAGE)
     if submit_column.button("Submit as Marketing", type="primary", disabled=not estimate["eligible_to_approve"],
                             width="stretch"):
-        apply_action(lambda: planner.submit(*arguments, comment), "Marketing approved. Awaiting merchandising and store operations.",
-                     next_page="Readiness & approval")
+        apply_action(lambda: planner.submit(*arguments, comment), "Submitted to Merchandising for review.",
+                     next_page=STATUS_PAGE)
+
+
+def record_action(call, message, next_page=None):
+    try:
+        result = call()
+    except ValueError as error:
+        st.session_state["notice"] = ("error", str(error))
+    else:
+        st.session_state["notice"] = ("success", message)
+        if next_page:
+            st.session_state["next_workspace"] = next_page
+            st.session_state["focus_campaign"] = result["id"]
 
 
 def apply_action(call, message, next_page=None):
-    try:
-        call()
-    except ValueError as error:
-        st.error(str(error))
-    else:
-        st.session_state["notice"] = message
-        if next_page:
-            st.session_state["notice_destination"] = next_page
-        st.rerun()
+    record_action(call, message, next_page)
+    st.rerun()
 
 
-def reviews(planner, campaigns):
-    page_heading("Readiness and approval", "Check the campaign and record each team’s decision before launch.")
+def workflow_status(campaign):
+    if reviewer := next_reviewer(campaign):
+        return f"Waiting for {reviewer}"
+    if campaign["status"] == "Draft" and campaign["estimate"]["stock"] is None:
+        return "Store operations verifying stock"
+    return campaign["status"]
+
+
+def handoff_steps(campaign):
+    waiting = next_reviewer(campaign)
+    steps = []
+    for team in TEAMS:
+        review = campaign["reviews"].get(team)
+        if campaign["status"] == "Changes requested" and team == TEAMS[0]:
+            state, color = "Revision needed", "amber"
+        elif review:
+            state = review["decision"]
+            color = {"Approved": "green", "Rejected": "red", "Changes requested": "amber"}[state]
+        elif team == waiting:
+            state, color = "Ready to review", "amber"
+        elif campaign["status"] == "Draft" and team == TEAMS[0]:
+            state, color = "Draft", "neutral"
+        elif campaign["status"] == "Rejected":
+            state, color = "Review closed", "neutral"
+        else:
+            state, color = "Awaiting handoff", "neutral"
+        steps.append(f'<li><strong>{escape(team)}</strong>{badge(state, color)}</li>')
+    st.html(f'<ol class="pa-handoff" aria-label="Campaign handoff stages">{"".join(steps)}</ol>')
+
+
+def campaign_context(campaign):
+    estimate = campaign["estimate"]
+    st.caption(f"{estimate['segment']} · {campaign['start']} to {campaign['end']} (end exclusive) · "
+               f"Revision {campaign['revision']}")
+
+
+def status_page(planner, campaigns):
+    page_heading(STATUS_PAGE, "Track where each campaign is in the handoff and respond to feedback.")
     if not campaigns:
         campaign_table(planner, campaigns)
         return
     lookup = {row["id"]: row for row in campaigns}
-    selected = st.selectbox("Campaign", lookup, format_func=lambda key: names(planner, lookup[key]))
-    campaign = lookup[selected]
-    st.write(f"**{campaign['status']}** · Revision {campaign['revision']}")
+    if (focus := st.session_state.pop("focus_campaign", None)) in lookup:
+        st.session_state["campaign_status_id"] = focus
+    campaign_id = st.selectbox("Campaign", lookup, format_func=lambda key: names(planner, lookup[key]),
+                               key="campaign_status_id")
+    campaign = lookup[campaign_id]
     estimate = campaign["estimate"]
-    st.caption(f"Forecast {estimate['demand']:.0f} units · sellable {estimate['sold']:.0f} · "
-               f"margin {estimate['margin']:.1%} · extra gross profit {rupees(estimate['extra_profit'])}")
-    uplift = estimate["uplift"]
-    ratio = estimate["stock_ratio"]
-    facts = {
-        TEAMS[0]: "Uplift unavailable" if uplift is None else f"Gross profit uplift {uplift:.1%}",
-        TEAMS[1]: f"Unit margin {estimate['margin']:.1%}",
-        TEAMS[2]: "Stock requires verification" if estimate["stock"] is None else
-                  "Insufficient stock" if ratio is None else f"Peak demand / available stock {ratio:.1%}",
-    }
-    for column, team in zip(st.columns(3), TEAMS, strict=True):
-        with column:
-            st.markdown(f"**{team}**")
-            color = estimate["readiness"][team]
-            render = {"Green": st.success, "Amber": st.warning, "Red": st.error}[color]
-            render(f"{color} · {facts[team]}")
-            review = campaign["reviews"].get(team)
-            if review:
-                st.write(f"Decision · {review['decision']}")
-                if review["comment"]:
-                    st.text(review["comment"])
-            else:
-                st.caption("Awaiting decision")
-    for flag in estimate["flags"]:
-        st.write(f"• {flag}")
+    st.write(f"**{workflow_status(campaign)}**")
+    campaign_context(campaign)
+    handoff_steps(campaign)
+    for team, review in campaign["reviews"].items():
+        if review["decision"] in {"Changes requested", "Rejected"}:
+            st.warning(f"**{team} · {review['decision']}**\n\n{review['comment']}")
+    if estimate["flags"]:
+        st.warning("**Readiness checks**\n\n" + "\n".join(f"- {flag}" for flag in estimate["flags"]))
     if campaign["status"] != "Simulated":
-        st.subheader("Record a review decision")
-        team = st.selectbox("Act as team", TEAMS)
-        actions = {
-            "Submitted": "Submit as Marketing", "Approved": "Approve", "Rejected": "Reject",
-            "Changes requested": "Request changes", "Modified": "Modify", "Stock confirmed": "Confirm missing stock",
-        }
-        if team == TEAMS[0]:
-            choices = ["Submitted", "Modified"] if campaign["status"] == "Draft" else ["Modified"]
-        else:
-            choices = (["Approved", "Changes requested", "Rejected"] if campaign["status"] == "Pending" else [])
-            if team == "Store operations" and estimate["stock"] is None:
-                choices.append("Stock confirmed")
-        if not choices:
-            st.info("No review action is available for this team at the current stage.")
-        else:
-            decision = st.selectbox("Decision", choices, format_func=actions.get)
-            with st.form(key=f"review-{selected}-{campaign['revision']}-{team}-{decision}"):
-                comment = st.text_area("Comment", help="Required for amber approval, changes, rejection, or stock confirmation.")
-                changed, revised_budget, quantity = None, None, None
-                if decision == "Modified":
-                    changed = st.selectbox("Revised offer", [offer for offer in OFFERS if offer != "none"],
-                                           index=list(OFFERS).index(estimate["offer"]) - 1,
-                                           format_func=lambda offer: OFFERS[offer].name)
-                    revised_budget = st.number_input("Revised budget (₹)", min_value=0.0, value=float(estimate["budget"]))
-                if decision == "Stock confirmed":
-                    quantity = st.number_input("Verified on-hand units", min_value=0, step=1)
-                if st.form_submit_button("Record decision", type="primary"):
-                    if decision == "Stock confirmed":
-                        apply_action(lambda: planner.confirm_stock(selected, team, quantity, comment, campaign["revision"]),
-                                     "Stock confirmed. Affected drafts were recalculated and approvals reset.")
-                    else:
-                        apply_action(lambda: planner.review(selected, team, decision, comment, changed, revised_budget,
-                                                            campaign["revision"]), "Campaign decision recorded.")
+        marketing_actions(planner, campaign)
+    if campaign["status"] in {"Approved", "Simulated"}:
+        st.button("Open learning", on_click=navigate, args=("Learning",))
     st.subheader("Decision log")
     st.dataframe(pd.DataFrame(campaign["log"]), hide_index=True, width="stretch")
+
+
+def marketing_actions(planner, campaign):
+    estimate = campaign["estimate"]
+    campaign_id, revision = campaign["id"], campaign["revision"]
+    if campaign["status"] == "Draft" and estimate["eligible_to_approve"]:
+        with st.form(f"marketing-submit-{campaign_id}-{revision}"):
+            st.subheader("Submit draft to Merchandising")
+            comment = st.text_area("Marketing comment", help="Required when Marketing readiness is amber.")
+            if st.form_submit_button("Submit draft", type="primary"):
+                apply_action(lambda: planner.review(campaign_id, TEAMS[0], "Submitted", comment, revision=revision),
+                             "Submitted to Merchandising for review.", next_page=STATUS_PAGE)
+    if campaign["status"] == "Draft" and estimate["stock"] is None:
+        st.info("Store operations must confirm stock before Marketing can submit this draft.")
+    with st.expander("Edit as Marketing", expanded=campaign["status"] == "Changes requested"):
+        with st.form(f"marketing-edit-{campaign_id}-{revision}"):
+            offer = st.selectbox("Revised offer", [key for key in OFFERS if key != "none"],
+                                 index=list(OFFERS).index(estimate["offer"]) - 1,
+                                 format_func=lambda key: OFFERS[key].name)
+            budget = st.number_input("Revised budget (₹)", min_value=0.0, value=float(estimate["budget"]))
+            note = st.text_area("Reason for the change")
+            st.caption("Saving opens a new draft revision and clears approvals.")
+            if st.form_submit_button("Save revised draft"):
+                apply_action(lambda: planner.review(campaign_id, TEAMS[0], "Modified", note,
+                                                    offer=offer, budget=budget, revision=revision),
+                             "Draft updated. Submit it when it is ready.", next_page=STATUS_PAGE)
+
+
+def reviewer_metrics(estimate, team):
+    if team == TEAMS[1]:
+        metrics = [
+            ("Unit margin", f"{estimate['margin']:.1%}"),
+            ("Gross profit at full price", rupees(estimate["baseline_profit"])),
+            ("Extra gross profit", rupees(estimate["extra_profit"])),
+        ]
+    else:
+        metrics = [
+            ("Expected demand", f"{estimate['demand']:,.0f}"),
+            ("Units you can sell", f"{estimate['sold']:,.0f}"),
+            ("Safety stock", f"{estimate['safety']:,.0f}"),
+        ]
+    for column, (label, value) in zip(st.columns(3), metrics, strict=True):
+        column.metric(label, value)
+    if team == TEAMS[2]:
+        text = f"On hand: {estimate['stock']:,.0f} units."
+        if estimate["incoming"]:
+            text += f" Incoming: {estimate['incoming']:,.0f} units on {estimate['arrival']}."
+        st.caption(text)
+
+
+def review_form(planner, campaign, team):
+    campaign_id, revision = campaign["id"], campaign["revision"]
+    estimate = campaign["estimate"]
+    color = estimate["readiness"][team]
+    comment_key = f"review-comment-{team}-{campaign_id}-{revision}"
+    already_checked_by_operations = campaign["reviews"].get(TEAMS[2], {}).get("decision") == "Approved"
+    sends_to_operations = team == TEAMS[1] and not already_checked_by_operations
+    messages = {
+        "Approved": ("Approved and sent to Store operations." if sends_to_operations
+                     else "Campaign approved and ready to simulate in Learning."),
+        "Changes requested": "Sent back to Marketing with your feedback.",
+        "Rejected": "Campaign rejected. Marketing can see your reason.",
+    }
+
+    def decide(decision):
+        record_action(lambda: planner.review(campaign_id, team, decision, st.session_state[comment_key],
+                                             revision=revision), messages[decision])
+
+    with st.form(f"review-{team}-{campaign_id}-{revision}"):
+        st.text_area("Review comment", key=comment_key,
+                     help="Required for an amber approval, a change request, or a rejection.")
+        approve, request, reject = st.columns(3)
+        approve.form_submit_button("Approve", type="primary", on_click=decide, args=("Approved",),
+                                   disabled=color == "Red" or not estimate["eligible_to_approve"], width="stretch")
+        request.form_submit_button("Request changes", on_click=decide, args=("Changes requested",), width="stretch")
+        reject.form_submit_button("Reject", on_click=decide, args=("Rejected",), width="stretch")
+
+
+def verify_stock_queue(planner, campaigns):
+    verification = [row for row in campaigns
+                    if row["status"] == "Draft" and row["estimate"]["stock"] is None]
+    if not verification:
+        return
+    st.subheader("Stock counts requested")
+    st.caption("Confirm the on-hand count so Marketing can send the revised draft for review.")
+    for campaign in verification:
+        campaign_id, revision = campaign["id"], campaign["revision"]
+        quantity_key, note_key = f"stock-count-{campaign_id}-{revision}", f"stock-note-{campaign_id}-{revision}"
+
+        def confirm(identifier=campaign_id, current_revision=revision, count=quantity_key, note=note_key):
+            record_action(lambda: planner.confirm_stock(identifier, TEAMS[2], st.session_state[count],
+                                                         st.session_state[note], revision=current_revision),
+                          "Stock confirmed. Marketing can review the recalculated draft.")
+
+        with st.form(f"stock-verify-{campaign_id}-{revision}", clear_on_submit=False):
+            st.write(f"**{names(planner, campaign)}**")
+            st.number_input("Verified on-hand units", min_value=0, step=1, key=quantity_key)
+            st.text_area("Stock verification comment", key=note_key)
+            st.form_submit_button("Confirm stock", type="primary", on_click=confirm)
+
+
+def review_queue(planner, campaigns, team):
+    description = ("Review campaign margin and profit before sending it to Store operations." if team == TEAMS[1]
+                   else "Review demand and stock for campaigns already approved by Merchandising.")
+    page_heading(team, description)
+    queue = [row for row in campaigns if next_reviewer(row) == team]
+    st.subheader("Campaigns to review")
+    if not queue:
+        st.info("No campaigns are waiting for your review.")
+    for campaign in queue:
+        estimate = campaign["estimate"]
+        with st.container(border=True):
+            st.subheader(names(planner, campaign))
+            campaign_context(campaign)
+            handoff_steps(campaign)
+            reviewer_metrics(estimate, team)
+            color = estimate["readiness"][team]
+            st.html(badge(f"{color} readiness", READINESS_COLOR[color]))
+            if estimate["flags"]:
+                st.warning("\n".join(f"- {flag}" for flag in estimate["flags"]))
+            review_form(planner, campaign, team)
+    if team == TEAMS[2]:
+        verify_stock_queue(planner, campaigns)
 
 
 def calendar(planner, campaigns):
@@ -342,7 +470,7 @@ def learning(planner, campaigns):
     ready = {row["id"]: row for row in campaigns if row["status"] in {"Approved", "Simulated"}}
     if not ready:
         st.info("An approved campaign is required to run the 10% control simulation.")
-        st.button("Open approvals", on_click=navigate, args=("Readiness & approval",))
+        st.button("Open approvals", on_click=navigate, args=(STATUS_PAGE,))
     else:
         key = st.selectbox("Approved campaign", ready, format_func=lambda item: names(planner, ready[item]))
         campaign = ready[key]
@@ -403,14 +531,15 @@ planner = get_planner(DATA)
 campaigns = planner.campaigns()
 page = navigation()
 if notice := st.session_state.pop("notice", None):
-    st.success(notice)
-    if next_page := st.session_state.pop("notice_destination", None):
-        st.button("Open readiness and approval", on_click=navigate, args=(next_page,))
+    level, message = notice
+    (st.success if level == "success" else st.error)(message)
 handler = {
-    "Overview": overview, "Planner": plan, "Readiness & approval": reviews,
+    "Overview": overview, MARKETING_PAGE: plan, STATUS_PAGE: status_page,
     "Campaign calendar": calendar, "Learning": learning,
 }
 if page == "Model quality":
     quality()
+elif page in TEAMS[1:]:
+    review_queue(planner, campaigns, page)
 else:
     handler[page](planner, campaigns)

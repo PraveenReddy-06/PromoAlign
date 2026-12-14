@@ -249,3 +249,28 @@
   .pa-stat { padding: .5rem; }
   .pa-stat dd { font-size: 1.03rem; }
 }
+
+/* The handoff stays in the same order in each team's workspace. */
+.pa-handoff {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .6rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pa-handoff li {
+  display: flex;
+  align-items: flex-start;
+  flex-direction: column;
+  gap: .35rem;
+  min-width: 0;
+  padding: .65rem .75rem;
+  border-radius: .55rem;
+  background: #eef5ef;
+}
+
+@media (max-width: 540px) {
+  .pa-handoff { grid-template-columns: 1fr; }
+}
